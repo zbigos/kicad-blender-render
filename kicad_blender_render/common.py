@@ -15,7 +15,7 @@ Colour = tuple[float, float, float]
 Verts = npt.NDArray[np.float32]
 Tris = npt.NDArray[np.int32]
 GroupKey = tuple[str, Colour]
-"""(group, colour); group is ``"copper"``, ``"pcb"`` or ``"comp"``."""
+"""(group, colour); group is ``"copper"``, ``"pcb"``, ``"mask"`` or ``"comp"``."""
 Parts = dict[GroupKey, tuple[Verts, Tris]]
 
 

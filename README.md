@@ -11,8 +11,14 @@ pip install -e ".[dev]"   # numpy, opencv, cadquery-ocp, bpy; ruff + mypy for de
 
 ## Use
 
-Export the board from KiCad (`kicad-cli pcb export step --include-tracks --include-zones ...`
-or *File > Export > STEP* with copper enabled), then:
+Export the board from KiCad with copper and, if your version has it, the solder mask:
+
+```sh
+kicad-cli pcb export step --subst-models --include-tracks --include-pads --include-zones \
+    --include-soldermask -o board.step board.kicad_pcb
+```
+
+Then:
 
 ```sh
 python -m kicad_blender_render board.step out/ --views angle top bottom --scale 0.5 --samples 16
@@ -32,9 +38,11 @@ The stages can also be run separately:
 
 ## Notes
 
-- Outer-layer copper is painted into a texture instead of rendered as geometry. KiCad puts
-  tracks 5 um inside the pad plane, which is how tracks and pads are told apart (pads and vias
-  show as bare metal, tracks as lighter green under the mask).
+- Outer-layer copper is painted into a texture instead of rendered as geometry. Pads and vias
+  show as bare metal and tracks and pours as lighter green under the mask. Which copper is
+  exposed comes from the `--include-soldermask` layer. Without it the code falls back to a height
+  heuristic (KiCad 10 puts tracks 5 um inside the pad plane) that does not work on KiCad 9 exports,
+  where everything is one height and all copper would look like bare metal.
 - Copper pours only appear if the STEP export includes zones.
 - The mesher expects KiCad's body names, `<board>_copper` and `<board>_PCB`.
 - Each view rebuilds the Blender scene, so views can be mixed freely in one run.

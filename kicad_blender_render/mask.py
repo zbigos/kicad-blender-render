@@ -6,6 +6,10 @@ material uses as solder-mask openings, and the flat copper triangles are dropped
 
 The texture holds the top side in its left half and the bottom side in its right half.
 Channels: R = any copper (shows through the mask), G = exposed metal (pads and vias).
+
+Exposed metal comes from the real solder-mask layer if the STEP was exported with
+``--include-soldermask``. Otherwise it falls back to a height heuristic that only holds for
+newer KiCad exports (pads on the outermost plane, tracks and zones 5 um inside it).
 """
 
 from __future__ import annotations
@@ -17,7 +21,7 @@ import cv2
 import numpy as np
 import numpy.typing as npt
 
-from .common import Scene, Tris, load_parts, save_scene
+from .common import Scene, Tris, Verts, load_parts, save_scene
 
 SUPERSAMPLE = 2
 SHIFT = 4  # fillConvexPoly sub-pixel bits
@@ -49,13 +53,32 @@ def flatten(parts_path: Path, mask_out: Path, scene_out: Path, ppm: float | None
     z = v[:, 2][t]
     top = (z > z_hi - 0.01).all(1)
     bottom = (z < z_lo + 0.005).all(1)
-    xy = np.round((v[:, :2] - (x0, y0)) * ppm * SUPERSAMPLE * (1 << SHIFT)).astype(np.int32)
     big_shape = (height * SUPERSAMPLE, width * SUPERSAMPLE)
 
+    def to_pixels(verts: Verts) -> npt.NDArray[np.int32]:
+        scaled = (verts[:, :2] - (x0, y0)) * ppm * SUPERSAMPLE * (1 << SHIFT)
+        return np.round(scaled).astype(np.int32)
+
+    xy = to_pixels(v)
+    mid = (z_lo + z_hi) / 2
+    mask_bodies = [body for (g, _), body in parts.items() if g == "mask"]
+
+    def mask_cover(top_side: bool) -> Mask | None:
+        """Solder mask on one side as a raster, or None if the STEP has no mask layer."""
+        if not mask_bodies:
+            return None
+        canvas: Mask = np.zeros(big_shape, np.uint8)
+        for mv, mt in mask_bodies:
+            mz = mv[:, 2][mt]
+            flat = np.ptp(mz, axis=1) < FACE_TOL
+            side = (mz.mean(1) > mid) == top_side
+            canvas |= rasterise(to_pixels(mv), mt[flat & side], big_shape)
+        return canvas
+
     sides: list[Mask] = []
-    for face, level, inset in (
-        (top, float(v[:, 2].max()), -TRACK_INSET),
-        (bottom, float(v[:, 2].min()), TRACK_INSET),
+    for top_side, face, level, inset in (
+        (True, top, float(v[:, 2].max()), -TRACK_INSET),
+        (False, bottom, float(v[:, 2].min()), TRACK_INSET),
     ):
 
         def at(lv: float, face: npt.NDArray[np.bool_] = face) -> Tris:
@@ -64,6 +87,10 @@ def flatten(parts_path: Path, mask_out: Path, scene_out: Path, ppm: float | None
         pads = rasterise(xy, at(level), big_shape)
         tracks = rasterise(xy, at(level + inset), big_shape)
         copper = pads | tracks
+        cover = mask_cover(top_side)
+        if cover is not None:
+            pads = copper & ~cover  # copper not under mask
+            print(f"mask covers {100 * (cover > 0).mean():.1f}% of the board bounds")
         small = [
             cv2.resize(a, (width, height), interpolation=cv2.INTER_AREA)
             for a in (np.zeros_like(copper), pads, copper)  # B, G, R after the merge below
@@ -73,7 +100,7 @@ def flatten(parts_path: Path, mask_out: Path, scene_out: Path, ppm: float | None
         print(f"copper coverage {100 * (copper > 0).mean():.1f}%")
     cv2.imwrite(str(mask_out), np.hstack(sides))
 
-    flat_parts = dict(parts)
+    flat_parts = {k: body for k, body in parts.items() if k[0] != "mask"}
     flat_parts[copper_key] = (v, t[~(top | bottom)])
     scene: Scene = {"parts": flat_parts, "bounds": (x0, y0, x1, y1), "z_range": (z_lo, z_hi)}
     save_scene(scene_out, scene)

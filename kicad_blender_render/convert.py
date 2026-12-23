@@ -1,7 +1,8 @@
 """Mesh a KiCad STEP export into coloured triangle groups.
 
-Faces are grouped by (copper | pcb | component, colour) so that Blender can give each
-group its own material. KiCad names the board bodies ``<board>_copper`` and ``<board>_PCB``.
+Faces are grouped by (copper | pcb | mask | component, colour) so that Blender can give each
+group its own material. KiCad names the board bodies ``<board>_copper``, ``<board>_PCB`` and,
+when exported with ``--include-soldermask``, ``<board>_soldermask``.
 """
 
 from __future__ import annotations
@@ -120,6 +121,8 @@ class StepMesher:
             group = "copper"
         elif name.endswith("_PCB"):
             group = "pcb"
+        elif name.endswith("_soldermask"):
+            group = "mask"
         inherited = self.colour(self.shapes.GetShape_s(label)) or inherited
         if self.shapes.IsAssembly_s(label):
             children = TDF_LabelSequence()
