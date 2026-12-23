@@ -42,15 +42,29 @@ def rasterise(xy: npt.NDArray[np.int32], tris: Tris, shape: tuple[int, int]) -> 
 
 def flatten(parts_path: Path, mask_out: Path, scene_out: Path, ppm: float | None = None) -> Scene:
     parts = load_parts(parts_path)
-    pcb = np.concatenate([v for (g, _), (v, _) in parts.items() if g == "pcb"])
-    x0, y0 = (float(a) for a in pcb[:, :2].min(0))
-    x1, y1 = (float(a) for a in pcb[:, :2].max(0))
-    z_lo, z_hi = float(pcb[:, 2].min()), float(pcb[:, 2].max())
+    boards = [v for (g, _), (v, _) in parts.items() if g == "pcb"]
+    # a STEP of a single module or part has no PCB body: frame whatever there is, skip the texture
+    outline = np.concatenate(boards or [v for v, _ in parts.values()])
+    x0, y0 = (float(a) for a in outline[:, :2].min(0))
+    x1, y1 = (float(a) for a in outline[:, :2].max(0))
+    z_lo, z_hi = float(outline[:, 2].min()), float(outline[:, 2].max())
+    copper_keys = [k for k in parts if k[0] == "copper"]
+    if not boards or not copper_keys:
+        cv2.imwrite(str(mask_out), np.zeros((1, 2, 3), np.uint8))
+        blank: Scene = {
+            "parts": {k: b for k, b in parts.items() if k[0] != "mask"},
+            "bounds": (x0, y0, x1, y1),
+            "z_range": (z_lo, z_hi),
+            "ppm": 1.0,
+        }
+        save_scene(scene_out, blank)
+        return blank
     if ppm is None:
         ppm = min(MAX_PPM, MAX_SIDE_PX / max(x1 - x0, y1 - y0))
     width, height = int((x1 - x0) * ppm), int((y1 - y0) * ppm)
 
-    (copper_key, (v, t)) = next((k, p) for k, p in parts.items() if k[0] == "copper")
+    copper_key = copper_keys[0]
+    v, t = parts[copper_key]
     z = v[:, 2][t]
     top = (z > z_hi - 0.01).all(1)
     bottom = (z < z_lo + 0.005).all(1)

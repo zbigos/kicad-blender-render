@@ -1,6 +1,6 @@
 """Render a flattened KiCad scene with Blender (the ``bpy`` module).
 
-Black matte surface, warm key light, woven-FR4 substrate with solder-mask openings.
+Black matte surface, warm key light, solder-mask green board with the copper showing through.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from mathutils import Vector
 
 from .common import Opaque, Scene, load_scene
 
-FloatArray = npt.NDArray[np.float64]
+SUBSTRATE_GREEN = (0.004, 0.13, 0.04, 1.0)  # solder mask over bare laminate
 MASK_GREEN = (0.16, 0.46, 0.085, 1.0)  # solder mask over copper
 EXPOSED_METAL = (0.72, 0.75, 0.72, 1.0)  # bare pads and vias
 GPU_BACKENDS = ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL")
@@ -71,60 +71,12 @@ def floor_material() -> Opaque:
     return mat
 
 
-def weave_images(pitch: float, n: int = 128) -> tuple[FloatArray, FloatArray]:
-    """Colour and height maps of a plain glass weave (one period is 2x2 crossings)."""
-    y, x = np.mgrid[0:n, 0:n] / n * 2
-    warp_profile = np.sin(np.pi * (x % 1)) ** 0.6
-    weft_profile = np.sin(np.pi * (y % 1)) ** 0.6
-    over = np.cos(np.pi * x) * np.cos(np.pi * y)
-    warp = warp_profile * (0.55 + 0.45 * over)
-    weft = weft_profile * (0.55 - 0.45 * over)
-    warp_on_top = warp > weft
-    height = np.maximum(warp, weft)
-    filaments = np.where(warp_on_top, np.sin(2 * np.pi * x * 9), np.sin(2 * np.pi * y * 9))
-    shade = 0.88 + 0.2 * height + 0.025 * filaments + np.where(warp_on_top, 0.04, -0.03)
-    colour = np.clip(np.array([0.001, 0.13, 0.055]) * shade[..., None], 0, 1)
-    return colour, height
-
-
-def fr4_material(
-    mask_path: Path,
-    field: tuple[Path, float] | None = None,
-    pitch: float = 0.75,
-    n: int = 128,
-) -> Opaque:
-    colour, height = weave_images(pitch, n)
-
-    def image(name: str, rgb: FloatArray, data: bool) -> Opaque:
-        im = bpy.data.images.new(name, n, n, alpha=True, float_buffer=True)
-        if data:
-            im.colorspace_settings.name = "Non-Color"
-        rgba = np.dstack([rgb, np.ones((n, n))]).astype(np.float32)
-        im.pixels.foreach_set(rgba.ravel())
-        im.pack()
-        return im
-
-    mat = make_material("pcb", (0, 0, 0), 0.0, 0.32)
+def pcb_material(mask_path: Path, field: tuple[Path, float] | None = None) -> Opaque:
+    """Solder-mask green board; copper and exposed metal come from the mask texture."""
+    mat = make_material("pcb", SUBSTRATE_GREEN[:3], 0.0, 0.4)
     nodes, links = mat.node_tree.nodes, mat.node_tree.links
     bsdf = nodes["Principled BSDF"]
-
-    mapping = nodes.new("ShaderNodeMapping")
-    mapping.inputs["Scale"].default_value = (1 / (2 * pitch),) * 3
-    links.new(nodes.new("ShaderNodeTexCoord").outputs["Object"], mapping.inputs["Vector"])
-
-    def sample(im: Opaque) -> Opaque:
-        tex = nodes.new("ShaderNodeTexImage")
-        tex.image = im
-        tex.projection = "BOX"
-        links.new(mapping.outputs["Vector"], tex.inputs["Vector"])
-        return tex.outputs["Color"]
-
-    weave = sample(image("weave", colour, False))
-    bump = nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.18
-    bump.inputs["Distance"].default_value = 0.07
-    links.new(sample(image("height", np.dstack([height] * 3), True)), bump.inputs["Height"])
-    links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    bsdf.inputs["Specular IOR Level"].default_value = 0.3  # semi-gloss, not a mirror
 
     # solder-mask texture: R = copper under the mask, G = exposed metal
     mask = nodes.new("ShaderNodeTexImage")
@@ -153,13 +105,22 @@ def fr4_material(
         links.new(glow.outputs["Color"], bsdf.inputs["Emission Color"])
         bsdf.inputs["Emission Strength"].default_value = field[1]
 
-    over_copper = blend(channels.outputs["Red"], weave, MASK_GREEN)
+    base = nodes.new("ShaderNodeRGB")
+    base.outputs[0].default_value = SUBSTRATE_GREEN
+    over_copper = blend(channels.outputs["Red"], base.outputs[0], MASK_GREEN)
     links.new(
         blend(channels.outputs["Green"], over_copper, EXPOSED_METAL), bsdf.inputs["Base Color"]
     )
     links.new(channels.outputs["Green"], bsdf.inputs["Metallic"])
-    bsdf.inputs["Roughness"].default_value = 0.26
     return mat
+
+
+def is_metallic(colour: tuple[float, float, float]) -> bool:
+    """Grey and bright (steel, tin) or gold-ish. Everything else is treated as plastic."""
+    r, g, b = colour
+    silver = max(colour) > 0.45 and max(colour) - min(colour) < 0.12
+    gold = r > 0.6 and g > 0.4 and b < 0.35 and r - b > 0.35
+    return silver or gold
 
 
 def enable_gpu() -> bool:
@@ -180,8 +141,8 @@ def enable_gpu() -> bool:
     return False
 
 
-def build_scene(scene: Scene, mask_path: Path, flip: bool, opts: Options) -> tuple[Opaque, float]:
-    """Fresh Blender scene with the board centred at the origin. Returns (scene, floor height)."""
+def build_scene(scene: Scene, mask_path: Path, flip: bool, opts: Options) -> Opaque:
+    """Fresh Blender scene with the board centred at the origin."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
     sc = bpy.context.scene
     x0, y0, x1, y1 = scene["bounds"]
@@ -197,7 +158,7 @@ def build_scene(scene: Scene, mask_path: Path, flip: bool, opts: Options) -> tup
     placed = {k: place(v) for k, (v, _) in scene["parts"].items()}
     floor_z = min(float(v[:, 2].min()) for v in placed.values()) - 0.02
     field = None if opts.field is None else (opts.field, opts.field_strength)
-    pcb_material = fr4_material(mask_path, field)
+    board_material = pcb_material(mask_path, field)
     side_split = (z_lo + z_hi) / 2
 
     for i, ((group, colour), (v, tris)) in enumerate(scene["parts"].items()):
@@ -207,9 +168,9 @@ def build_scene(scene: Scene, mask_path: Path, flip: bool, opts: Options) -> tup
         if group == "copper":
             mat = make_material("cu", colour, 1.0, 0.3)
         elif group == "pcb":
-            mat = pcb_material
+            mat = board_material
         else:
-            metal = max(colour) > 0.5
+            metal = is_metallic(colour)
             mat = make_material(f"c{i}", colour, 1.0 if metal else 0.0, 0.34 if metal else 0.42)
         mesh.materials.append(mat)
         if group == "pcb":  # UVs in un-flipped board coordinates so the mask follows the board
@@ -241,7 +202,7 @@ def build_scene(scene: Scene, mask_path: Path, flip: bool, opts: Options) -> tup
     sc.view_settings.exposure = 0.8
     if opts.field is not None and opts.bloom > 0:
         add_bloom(sc, opts.bloom)
-    return sc, floor_z
+    return sc
 
 
 def add_bloom(sc: Opaque, strength: float) -> None:
@@ -313,7 +274,7 @@ def camera_distance(view: View, board_w: float, board_h: float, thickness: float
 
 
 def render_view(scene: Scene, mask_path: Path, view: View, out: Path, opts: Options) -> None:
-    sc, _ = build_scene(scene, mask_path, view.flip, opts)
+    sc = build_scene(scene, mask_path, view.flip, opts)
     x0, y0, x1, y1 = scene["bounds"]
     if view.fit_board:  # 15 % of room on the long side is already in the margin
         aspect = min(max((y1 - y0) / (x1 - x0), 0.4), 1.25)
