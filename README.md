@@ -28,6 +28,12 @@ python -m kicad_blender_render board.step out/ --device gpu --scale 1 --samples 
 `--device gpu` tries OptiX, CUDA, HIP, oneAPI and Metal in that order and falls back to CPU.
 It has not been tested on a real GPU yet.
 
+![Arduino UNO rendered from its KiCad design](docs/img/arduino_uno.png)
+
+<sub>Example: the Arduino UNO from [sabogalc/KiCad-Arduino-Boards](https://github.com/sabogalc/KiCad-Arduino-Boards)
+(WTFPL), exported with the `kicad-cli` command above and rendered with `--views angle`
+(CPU, 48 samples).</sub>
+
 ### Field overlay
 
 The renderer can show the output of [kicad-openEMS-tools](https://github.com/zbigos/kicad-openEMS-tools)
