@@ -43,6 +43,8 @@ One render is made per view and frame, named like `blender_demo_top_A_f044.png`.
 frame with the largest total field. Brightness is relative to the strongest field in the whole
 file, so a weakly excited layer (for example B.Cu while a top trace is driven) stays dark.
 `--gain` (default 3) scales it and `--field-strength` (default 2) is the emission strength in Blender.
+`--light` scales all the lights and `--bloom` adds glow around the bright copper (0 turns it off).
+For a dark board with glowing traces try `--light 0.15 --field-strength 10 --bloom 0.35`.
 Only `F.Cu` and `B.Cu` are drawn, on the top and bottom side of the board. Use the `bottom` view
 for B.Cu. The board must be exported from KiCad with the same coordinates the simulation used.
 

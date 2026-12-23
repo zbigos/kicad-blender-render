@@ -42,6 +42,17 @@ VIEWS: dict[str, View] = {
 }
 
 
+@dataclass(frozen=True)
+class Options:
+    scale: float = 0.5  # resolution multiplier
+    samples: int = 16
+    gpu: bool = False
+    field: Path | None = None  # emission texture from kicad_blender_render.field
+    field_strength: float = 2.0
+    light: float = 1.0  # multiplier on all lights
+    bloom: float = 0.0  # compositor glow around bright areas, 0 = off
+
+
 def make_material(
     name: str, colour: tuple[float, float, float], metal: float, rough: float
 ) -> Opaque:
@@ -169,9 +180,7 @@ def enable_gpu() -> bool:
     return False
 
 
-def build_scene(
-    scene: Scene, mask_path: Path, flip: bool, gpu: bool, field: tuple[Path, float] | None = None
-) -> tuple[Opaque, float]:
+def build_scene(scene: Scene, mask_path: Path, flip: bool, opts: Options) -> tuple[Opaque, float]:
     """Fresh Blender scene with the board centred at the origin. Returns (scene, floor height)."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
     sc = bpy.context.scene
@@ -187,6 +196,7 @@ def build_scene(
 
     placed = {k: place(v) for k, (v, _) in scene["parts"].items()}
     floor_z = min(float(v[:, 2].min()) for v in placed.values()) - 0.02
+    field = None if opts.field is None else (opts.field, opts.field_strength)
     pcb_material = fr4_material(mask_path, field)
     side_split = (z_lo + z_hi) / 2
 
@@ -219,17 +229,53 @@ def build_scene(
     world.use_nodes = True
     background = world.node_tree.nodes["Background"]
     background.inputs[0].default_value = (0.8, 0.75, 0.7, 1.0)
-    background.inputs[1].default_value = 0.3
-    add_sun(sc, 38, -35, 5.0, 12, (1.0, 0.72, 0.46))
-    add_sun(sc, -50, 40, 1.2, 40, (1.0, 0.86, 0.72))
+    background.inputs[1].default_value = 0.3 * opts.light
+    add_sun(sc, 38, -35, 5.0 * opts.light, 12, (1.0, 0.72, 0.46))
+    add_sun(sc, -50, 40, 1.2 * opts.light, 40, (1.0, 0.86, 0.72))
 
     sc.render.engine = "CYCLES"
-    sc.cycles.device = "GPU" if gpu else "CPU"
+    sc.cycles.device = "GPU" if opts.gpu else "CPU"
     sc.cycles.use_denoising = True
     sc.view_settings.view_transform = "AgX"
     sc.view_settings.look = "AgX - Medium High Contrast"
     sc.view_settings.exposure = 0.8
+    if opts.field is not None and opts.bloom > 0:
+        add_bloom(sc, opts.bloom)
     return sc, floor_z
+
+
+def add_bloom(sc: Opaque, strength: float) -> None:
+    """Glow around very bright pixels, via a compositor glare node."""
+    if hasattr(sc.render, "compositor_device"):
+        sc.render.compositor_device = "CPU"  # the GPU compositor needs a display
+    if hasattr(sc, "compositing_node_group"):  # Blender 5
+        tree = bpy.data.node_groups.new("bloom", "CompositorNodeTree")
+        tree.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+        out = tree.nodes.new("NodeGroupOutput")
+        out_socket = out.inputs["Image"]
+    else:
+        sc.use_nodes = True
+        tree = sc.node_tree
+        tree.nodes.clear()
+        out = tree.nodes.new("CompositorNodeComposite")
+        out_socket = out.inputs["Image"]
+    layers = tree.nodes.new("CompositorNodeRLayers")
+    glare = tree.nodes.new("CompositorNodeGlare")
+    if "Type" in glare.inputs:
+        glare.inputs["Type"].default_value = "Bloom"
+        glare.inputs["Threshold"].default_value = 0.9
+        glare.inputs["Strength"].default_value = strength
+        glare.inputs["Size"].default_value = 0.7
+        glare.inputs["Quality"].default_value = "High"
+    else:
+        glare.glare_type = "BLOOM"
+        glare.threshold = 0.6
+        glare.mix = strength - 1.0
+        glare.size = 8
+    tree.links.new(layers.outputs["Image"], glare.inputs["Image"])
+    tree.links.new(glare.outputs["Image"], out_socket)
+    if hasattr(sc, "compositing_node_group"):
+        sc.compositing_node_group = tree
 
 
 def add_sun(
@@ -266,17 +312,8 @@ def camera_distance(view: View, board_w: float, board_h: float, thickness: float
     return view.margin * max(need_h / math.tan(half_h), need_v / math.tan(half_v))
 
 
-def render_view(
-    scene: Scene,
-    mask_path: Path,
-    view: View,
-    out: Path,
-    scale: float,
-    samples: int,
-    gpu: bool,
-    field: tuple[Path, float] | None = None,
-) -> None:
-    sc, _ = build_scene(scene, mask_path, view.flip, gpu, field)
+def render_view(scene: Scene, mask_path: Path, view: View, out: Path, opts: Options) -> None:
+    sc, _ = build_scene(scene, mask_path, view.flip, opts)
     x0, y0, x1, y1 = scene["bounds"]
     if view.fit_board:  # 15 % of room on the long side is already in the margin
         aspect = min(max((y1 - y0) / (x1 - x0), 0.4), 1.25)
@@ -295,9 +332,9 @@ def render_view(
     sc.collection.objects.link(cam)
     sc.camera = cam
 
-    sc.render.resolution_x = int(view.width * scale)
-    sc.render.resolution_y = int(view.height * scale)
-    sc.cycles.samples = samples
+    sc.render.resolution_x = int(view.width * opts.scale)
+    sc.render.resolution_y = int(view.height * opts.scale)
+    sc.cycles.samples = opts.samples
     sc.render.filepath = str(out)
     bpy.ops.render.render(write_still=True)
 
@@ -320,6 +357,8 @@ def main() -> None:
         help="emission textures from kicad_blender_render.field; one render per view and texture",
     )
     ap.add_argument("--field-strength", type=float, default=2.0, help="emission strength")
+    ap.add_argument("--light", type=float, default=1.0, help="multiplier on all lights")
+    ap.add_argument("--bloom", type=float, default=0.8, help="glow around the field, 0 = off")
     args = ap.parse_args()
 
     gpu = args.device == "gpu" and enable_gpu()
@@ -331,11 +370,17 @@ def main() -> None:
     for name in args.views:
         for texture in textures:
             suffix = "" if texture is None else f"_{texture.stem.removeprefix('field_')}"
-            field = None if texture is None else (texture, args.field_strength)
-            out = args.outdir / f"{args.prefix}_{name}{suffix}.png"
-            render_view(
-                scene, args.mask.resolve(), VIEWS[name], out, args.scale, args.samples, gpu, field
+            opts = Options(
+                args.scale,
+                args.samples,
+                gpu,
+                texture,
+                args.field_strength,
+                args.light,
+                args.bloom,
             )
+            out = args.outdir / f"{args.prefix}_{name}{suffix}.png"
+            render_view(scene, args.mask.resolve(), VIEWS[name], out, opts)
 
 
 if __name__ == "__main__":

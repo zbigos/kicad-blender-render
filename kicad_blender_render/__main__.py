@@ -28,6 +28,8 @@ def main() -> None:
     ap.add_argument("--frames", nargs="+", default=["peak"], help="field frames, or 'peak'")
     ap.add_argument("--gain", default="3", help="field brightness multiplier")
     ap.add_argument("--field-strength", default="2", help="emission strength in Blender")
+    ap.add_argument("--light", default="1", help="multiplier on all lights")
+    ap.add_argument("--bloom", default="0.8", help="glow around the field, 0 = off")
     args = ap.parse_args()
 
     args.outdir.mkdir(parents=True, exist_ok=True)
@@ -59,6 +61,10 @@ def main() -> None:
         args.device,
         "--field-strength",
         args.field_strength,
+        "--light",
+        args.light,
+        "--bloom",
+        args.bloom,
         *extra,
     )
 
