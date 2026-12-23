@@ -1,0 +1,94 @@
+"""Flatten the outer copper layers into a solder-mask texture.
+
+KiCad exports copper as real 3D bodies. Rendering tracks as geometry 35 um proud of the board
+looks like bare copper, so instead the outer-layer copper is rasterised into a texture the PCB
+material uses as solder-mask openings, and the flat copper triangles are dropped from the mesh.
+
+The texture holds the top side in its left half and the bottom side in its right half.
+Channels: R = any copper (shows through the mask), G = exposed metal (pads and vias).
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import cv2
+import numpy as np
+import numpy.typing as npt
+
+from .common import Scene, Tris, load_parts, save_scene
+
+SUPERSAMPLE = 2
+SHIFT = 4  # fillConvexPoly sub-pixel bits
+TRACK_INSET = 0.005  # mm: KiCad puts tracks this far inside the pad plane
+FACE_TOL = 0.002
+MAX_SIDE_PX = 4096
+
+Mask = npt.NDArray[np.uint8]
+
+
+def rasterise(xy: npt.NDArray[np.int32], tris: Tris, shape: tuple[int, int]) -> Mask:
+    canvas: Mask = np.zeros(shape, np.uint8)
+    for tri in xy[tris]:
+        cv2.fillConvexPoly(canvas, tri, 255, cv2.LINE_8, SHIFT)
+    return canvas
+
+
+def flatten(parts_path: Path, mask_out: Path, scene_out: Path, ppm: float | None = None) -> Scene:
+    parts = load_parts(parts_path)
+    pcb = np.concatenate([v for (g, _), (v, _) in parts.items() if g == "pcb"])
+    x0, y0 = (float(a) for a in pcb[:, :2].min(0))
+    x1, y1 = (float(a) for a in pcb[:, :2].max(0))
+    z_lo, z_hi = float(pcb[:, 2].min()), float(pcb[:, 2].max())
+    if ppm is None:
+        ppm = min(40.0, MAX_SIDE_PX / max(x1 - x0, y1 - y0))
+    width, height = int((x1 - x0) * ppm), int((y1 - y0) * ppm)
+
+    (copper_key, (v, t)) = next((k, p) for k, p in parts.items() if k[0] == "copper")
+    z = v[:, 2][t]
+    top = (z > z_hi - 0.01).all(1)
+    bottom = (z < z_lo + 0.005).all(1)
+    xy = np.round((v[:, :2] - (x0, y0)) * ppm * SUPERSAMPLE * (1 << SHIFT)).astype(np.int32)
+    big_shape = (height * SUPERSAMPLE, width * SUPERSAMPLE)
+
+    sides: list[Mask] = []
+    for face, level, inset in (
+        (top, float(v[:, 2].max()), -TRACK_INSET),
+        (bottom, float(v[:, 2].min()), TRACK_INSET),
+    ):
+
+        def at(lv: float, face: npt.NDArray[np.bool_] = face) -> Tris:
+            return t[face & (np.abs(z - lv) < FACE_TOL).all(1)]
+
+        pads = rasterise(xy, at(level), big_shape)
+        tracks = rasterise(xy, at(level + inset), big_shape)
+        copper = pads | tracks
+        small = [
+            cv2.resize(a, (width, height), interpolation=cv2.INTER_AREA)
+            for a in (np.zeros_like(copper), pads, copper)  # B, G, R after the merge below
+        ]
+        merged: Mask = np.ascontiguousarray(cv2.merge(small)[::-1])  # rows run bottom-up in Blender
+        sides.append(merged)
+        print(f"copper coverage {100 * (copper > 0).mean():.1f}%")
+    cv2.imwrite(str(mask_out), np.hstack(sides))
+
+    flat_parts = dict(parts)
+    flat_parts[copper_key] = (v, t[~(top | bottom)])
+    scene: Scene = {"parts": flat_parts, "bounds": (x0, y0, x1, y1), "z_range": (z_lo, z_hi)}
+    save_scene(scene_out, scene)
+    return scene
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("parts", type=Path, help="mesh file from kicad_blender_render.convert")
+    ap.add_argument("mask", type=Path, help="output solder-mask texture (.png)")
+    ap.add_argument("scene", type=Path, help="output scene file (.pkl) for the renderer")
+    ap.add_argument("--ppm", type=float, default=None, help="texture pixels per mm")
+    args = ap.parse_args()
+    flatten(args.parts, args.mask, args.scene, args.ppm)
+
+
+if __name__ == "__main__":
+    main()
