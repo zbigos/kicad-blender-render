@@ -30,9 +30,20 @@ It has not been tested on a real GPU yet.
 
 ### Field overlay
 
-Fields from [kicad-openEMS-tools](https://github.com/zbigos/kicad-openEMS-tools) (a `<net>.npz`
-from a run with `fields: true`) can be painted onto the copper, so traces glow where the
-simulated field under them is strong. Orange is positive, blue is negative.
+The renderer can show the output of [kicad-openEMS-tools](https://github.com/zbigos/kicad-openEMS-tools)
+(a `<net>.npz` from a run with `fields: true`). The simulated field is painted onto the copper, so
+traces glow where the field under them is strong. Orange is positive, blue is negative.
+
+![Field on a differential pair at the strongest frame](docs/img/field_peak.png)
+
+Rendering a run of frames gives the signal travelling along the traces (draft quality, CPU):
+
+![Pulse travelling along a trace pair](docs/img/field_flow.gif)
+
+<sub>Both from the `blender_demo` board in kicad-openEMS-tools, net A, with
+`--light 0.15 --field-strength 10 --bloom 0.35`. The GIF is frames 24 to 80, about 0.3 to 1.0 ns
+of simulated time. Turn a frame sequence into a video with
+`ffmpeg -framerate 15 -pattern_type glob -i 'out/*_f*.png' -pix_fmt yuv420p flow.mp4`.</sub>
 
 ```sh
 python -m kicad_blender_render blender_demo.step out/ --views top angle \
