@@ -28,6 +28,7 @@ SHIFT = 4  # fillConvexPoly sub-pixel bits
 TRACK_INSET = 0.005  # mm: KiCad puts tracks this far inside the pad plane
 FACE_TOL = 0.002
 MAX_SIDE_PX = 4096
+MAX_PPM = 200.0
 
 Mask = npt.NDArray[np.uint8]
 
@@ -46,7 +47,7 @@ def flatten(parts_path: Path, mask_out: Path, scene_out: Path, ppm: float | None
     x1, y1 = (float(a) for a in pcb[:, :2].max(0))
     z_lo, z_hi = float(pcb[:, 2].min()), float(pcb[:, 2].max())
     if ppm is None:
-        ppm = min(40.0, MAX_SIDE_PX / max(x1 - x0, y1 - y0))
+        ppm = min(MAX_PPM, MAX_SIDE_PX / max(x1 - x0, y1 - y0))
     width, height = int((x1 - x0) * ppm), int((y1 - y0) * ppm)
 
     (copper_key, (v, t)) = next((k, p) for k, p in parts.items() if k[0] == "copper")
@@ -102,7 +103,12 @@ def flatten(parts_path: Path, mask_out: Path, scene_out: Path, ppm: float | None
 
     flat_parts = {k: body for k, body in parts.items() if k[0] != "mask"}
     flat_parts[copper_key] = (v, t[~(top | bottom)])
-    scene: Scene = {"parts": flat_parts, "bounds": (x0, y0, x1, y1), "z_range": (z_lo, z_hi)}
+    scene: Scene = {
+        "parts": flat_parts,
+        "bounds": (x0, y0, x1, y1),
+        "z_range": (z_lo, z_hi),
+        "ppm": ppm,
+    }
     save_scene(scene_out, scene)
     return scene
 

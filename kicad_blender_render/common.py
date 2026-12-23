@@ -27,6 +27,8 @@ class Scene(TypedDict):
     """Board outline bounding box (x0, y0, x1, y1) in mm, KiCad STEP coordinates."""
     z_range: tuple[float, float]
     """Bottom and top surface of the PCB substrate in mm."""
+    ppm: float
+    """Pixels per mm of the solder-mask texture."""
 
 
 def save_parts(path: Path, parts: Parts) -> None:

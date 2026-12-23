@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import argparse
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import bpy
@@ -32,12 +32,13 @@ class View:
     height: int
     flip: bool = False  # turn the board over to show the bottom side
     margin: float = 1.05  # >1 leaves room around the board
+    fit_board: bool = False  # make the frame's aspect ratio follow the board's
 
 
 VIEWS: dict[str, View] = {
     "angle": View(48, -28, 75, 2400, 1800),
-    "top": View(89.9, 0, 100, 2000, 1850, margin=1.3),
-    "bottom": View(89.9, 0, 100, 2000, 1850, flip=True, margin=1.3),
+    "top": View(89.9, 0, 100, 2000, 1850, margin=1.15, fit_board=True),
+    "bottom": View(89.9, 0, 100, 2000, 1850, flip=True, margin=1.15, fit_board=True),
 }
 
 
@@ -75,7 +76,12 @@ def weave_images(pitch: float, n: int = 128) -> tuple[FloatArray, FloatArray]:
     return colour, height
 
 
-def fr4_material(mask_path: Path, pitch: float = 0.75, n: int = 128) -> Opaque:
+def fr4_material(
+    mask_path: Path,
+    field: tuple[Path, float] | None = None,
+    pitch: float = 0.75,
+    n: int = 128,
+) -> Opaque:
     colour, height = weave_images(pitch, n)
 
     def image(name: str, rgb: FloatArray, data: bool) -> Opaque:
@@ -114,7 +120,8 @@ def fr4_material(mask_path: Path, pitch: float = 0.75, n: int = 128) -> Opaque:
     mask.image = bpy.data.images.load(str(mask_path))
     mask.image.colorspace_settings.name = "Non-Color"
     mask.extension = "EXTEND"
-    links.new(nodes.new("ShaderNodeUVMap").outputs["UV"], mask.inputs["Vector"])
+    uv_map = nodes.new("ShaderNodeUVMap")
+    links.new(uv_map.outputs["UV"], mask.inputs["Vector"])
     channels = nodes.new("ShaderNodeSeparateColor")
     links.new(mask.outputs["Color"], channels.inputs["Color"])
 
@@ -125,6 +132,15 @@ def fr4_material(mask_path: Path, pitch: float = 0.75, n: int = 128) -> Opaque:
         links.new(base, node.inputs[6])
         node.inputs[7].default_value = over
         return node.outputs[2]
+
+    if field is not None:  # light emitted by the copper where the simulated field is strong
+        glow = nodes.new("ShaderNodeTexImage")
+        glow.image = bpy.data.images.load(str(field[0]))
+        glow.image.colorspace_settings.name = "Non-Color"
+        glow.extension = "EXTEND"
+        links.new(uv_map.outputs["UV"], glow.inputs["Vector"])
+        links.new(glow.outputs["Color"], bsdf.inputs["Emission Color"])
+        bsdf.inputs["Emission Strength"].default_value = field[1]
 
     over_copper = blend(channels.outputs["Red"], weave, MASK_GREEN)
     links.new(
@@ -153,7 +169,9 @@ def enable_gpu() -> bool:
     return False
 
 
-def build_scene(scene: Scene, mask_path: Path, flip: bool, gpu: bool) -> tuple[Opaque, float]:
+def build_scene(
+    scene: Scene, mask_path: Path, flip: bool, gpu: bool, field: tuple[Path, float] | None = None
+) -> tuple[Opaque, float]:
     """Fresh Blender scene with the board centred at the origin. Returns (scene, floor height)."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
     sc = bpy.context.scene
@@ -169,7 +187,7 @@ def build_scene(scene: Scene, mask_path: Path, flip: bool, gpu: bool) -> tuple[O
 
     placed = {k: place(v) for k, (v, _) in scene["parts"].items()}
     floor_z = min(float(v[:, 2].min()) for v in placed.values()) - 0.02
-    pcb_material = fr4_material(mask_path)
+    pcb_material = fr4_material(mask_path, field)
     side_split = (z_lo + z_hi) / 2
 
     for i, ((group, colour), (v, tris)) in enumerate(scene["parts"].items()):
@@ -244,15 +262,25 @@ def camera_distance(view: View, board_w: float, board_h: float, thickness: float
     else:
         radius = math.hypot(board_w, board_h) / 2
         need_h = radius
-        need_v = radius * math.sin(math.radians(view.elevation)) + thickness + 5
+        need_v = radius * math.sin(math.radians(view.elevation)) + 2 * thickness + 0.1 * radius
     return view.margin * max(need_h / math.tan(half_h), need_v / math.tan(half_v))
 
 
 def render_view(
-    scene: Scene, mask_path: Path, view: View, out: Path, scale: float, samples: int, gpu: bool
+    scene: Scene,
+    mask_path: Path,
+    view: View,
+    out: Path,
+    scale: float,
+    samples: int,
+    gpu: bool,
+    field: tuple[Path, float] | None = None,
 ) -> None:
-    sc, _ = build_scene(scene, mask_path, view.flip, gpu)
+    sc, _ = build_scene(scene, mask_path, view.flip, gpu, field)
     x0, y0, x1, y1 = scene["bounds"]
+    if view.fit_board:  # 15 % of room on the long side is already in the margin
+        aspect = min(max((y1 - y0) / (x1 - x0), 0.4), 1.25)
+        view = replace(view, height=round(view.width * aspect * 1.15))
     z_lo, z_hi = scene["z_range"]
     dist = camera_distance(view, x1 - x0, y1 - y0, z_hi - z_lo)
     el, az = math.radians(view.elevation), math.radians(view.azimuth)
@@ -284,6 +312,14 @@ def main() -> None:
     ap.add_argument("--scale", type=float, default=0.5, help="resolution multiplier")
     ap.add_argument("--samples", type=int, default=16, help="Cycles samples per pixel")
     ap.add_argument("--device", choices=["cpu", "gpu"], default="cpu")
+    ap.add_argument(
+        "--field-textures",
+        nargs="+",
+        type=Path,
+        default=[],
+        help="emission textures from kicad_blender_render.field; one render per view and texture",
+    )
+    ap.add_argument("--field-strength", type=float, default=2.0, help="emission strength")
     args = ap.parse_args()
 
     gpu = args.device == "gpu" and enable_gpu()
@@ -291,9 +327,15 @@ def main() -> None:
         print("no GPU backend found, falling back to CPU")
     scene = load_scene(args.scene)
     args.outdir.mkdir(parents=True, exist_ok=True)
+    textures: list[Path | None] = [t.resolve() for t in args.field_textures] or [None]
     for name in args.views:
-        out = args.outdir / f"{args.prefix}_{name}.png"
-        render_view(scene, args.mask.resolve(), VIEWS[name], out, args.scale, args.samples, gpu)
+        for texture in textures:
+            suffix = "" if texture is None else f"_{texture.stem.removeprefix('field_')}"
+            field = None if texture is None else (texture, args.field_strength)
+            out = args.outdir / f"{args.prefix}_{name}{suffix}.png"
+            render_view(
+                scene, args.mask.resolve(), VIEWS[name], out, args.scale, args.samples, gpu, field
+            )
 
 
 if __name__ == "__main__":

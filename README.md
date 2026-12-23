@@ -28,12 +28,31 @@ python -m kicad_blender_render board.step out/ --device gpu --scale 1 --samples 
 `--device gpu` tries OptiX, CUDA, HIP, oneAPI and Metal in that order and falls back to CPU.
 It has not been tested on a real GPU yet.
 
+### Field overlay
+
+Fields from [kicad-openEMS-tools](https://github.com/zbigos/kicad-openEMS-tools) (a `<net>.npz`
+from a run with `fields: true`) can be painted onto the copper, so traces glow where the
+simulated field under them is strong. Orange is positive, blue is negative.
+
+```sh
+python -m kicad_blender_render blender_demo.step out/ --views top angle \
+    --field results/A.npz --frames peak 30 44 58
+```
+
+One render is made per view and frame, named like `blender_demo_top_A_f044.png`. `peak` is the
+frame with the largest total field. Brightness is relative to the strongest field in the whole
+file, so a weakly excited layer (for example B.Cu while a top trace is driven) stays dark.
+`--gain` (default 3) scales it and `--field-strength` (default 2) is the emission strength in Blender.
+Only `F.Cu` and `B.Cu` are drawn, on the top and bottom side of the board. Use the `bottom` view
+for B.Cu. The board must be exported from KiCad with the same coordinates the simulation used.
+
 The stages can also be run separately:
 
 | Stage | Module | Output |
 | --- | --- | --- |
 | STEP to coloured meshes | `kicad_blender_render.convert` | `.mesh.pkl` |
 | Outer copper to solder-mask texture | `kicad_blender_render.mask` | `.mask.png`, `.scene.pkl` |
+| openEMS field frame to emission texture | `kicad_blender_render.field` | `field_<net>_f<frame>.png` |
 | Blender scene and render | `kicad_blender_render.render` | PNGs |
 
 ## Notes
