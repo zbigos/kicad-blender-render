@@ -1,7 +1,12 @@
 # kicad-blender-render
 
-Render a KiCad STEP export in Blender (Cycles): woven FR4 substrate, solder-mask look with
-traces showing through and exposed silver pads/vias, black matte surface, warm light.
+![Arduino UNO rendered from its KiCad design](docs/img/arduino_uno.png)
+
+<sub>[sabogalc/KiCad-Arduino-Boards](https://github.com/sabogalc/KiCad-Arduino-Boards) Arduino UNO
+(WTFPL), exported with `kicad-cli` and rendered with `--views angle`.</sub>
+
+Render a KiCad STEP export in Blender (Cycles): solder-mask green board with traces showing
+through and exposed silver pads and vias, black matte surface, warm light.
 
 ## Install
 
